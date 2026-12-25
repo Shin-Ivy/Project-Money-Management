@@ -1,19 +1,19 @@
 import {
   getTodayWibIsoDate,
   isValidIsoDate,
-  parsePositiveIntegerAmount,
-  PROOF_TYPES,
   type CategoryItem,
   type ProofType,
   type WalletWithBalance,
 } from '@cash-journal/shared';
-import * as ImagePicker from 'expo-image-picker';
+import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
   Image,
+  KeyboardAvoidingView,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -21,8 +21,14 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { IdrAmountInput } from '@/components/idr-amount-input';
+import { ProofCaptureView } from '@/components/proof-capture-view';
+import { ProofTypeBadge } from '@/components/status-badge';
+import { WalletPickerList } from '@/components/wallet-picker-list';
 import { ApiError, mobileApi } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
+import { sanitizeIdrDigits } from '@/lib/format-input';
 import {
   prepareProofImage,
   uploadProofToR2,
@@ -33,17 +39,25 @@ import { useTheme } from '@/lib/theme';
 
 export default function ExpenseEntryScreen() {
   const { token } = useAuth();
-  const { palette } = useTheme();
+  const { palette, fonts } = useTheme();
+  const insets = useSafeAreaInsets();
   const router = useRouter();
 
+  const [step, setStep] = useState<'capture' | 'review'>('capture');
   const [wallets, setWallets] = useState<WalletWithBalance[]>([]);
   const [categories, setCategories] = useState<CategoryItem[]>([]);
   const [proofType, setProofType] = useState<ProofType>('RECEIPT');
   const [preparedImage, setPreparedImage] = useState<PreparedProofImage | null>(null);
-  const [ocrStatus, setOcrStatus] = useState<string | null>(null);
-  const [scanning, setScanning] = useState(false);
+  const [processingCapture, setProcessingCapture] = useState(false);
 
-  const [amountText, setAmountText] = useState('');
+  const [scanningStage, setScanningStage] = useState<string | null>(null);
+  const [aiDraftMeta, setAiDraftMeta] = useState<{
+    usedAi: boolean;
+    message: string;
+    tone: 'positive' | 'warning' | 'neutral';
+  } | null>(null);
+
+  const [amountDigits, setAmountDigits] = useState('');
   const [merchant, setMerchant] = useState('');
   const [notes, setNotes] = useState('');
   const [walletId, setWalletId] = useState('');
@@ -66,103 +80,113 @@ export default function ExpenseEntryScreen() {
       });
   }, [token]);
 
-  async function pickProof(source: 'camera' | 'gallery') {
+  async function handleCapturedUri(uri: string) {
     if (!token) return;
-    setOcrStatus(null);
+    setProcessingCapture(true);
+    setAiDraftMeta(null);
 
-    const permission =
-      source === 'camera'
-        ? await ImagePicker.requestCameraPermissionsAsync()
-        : await ImagePicker.requestMediaLibraryPermissionsAsync();
-
-    if (!permission.granted) {
-      Alert.alert(
-        'Permission Required',
-        `Grant ${source} access to attach mandatory expense proof.`,
-      );
-      return;
-    }
-
-    const pickerResult =
-      source === 'camera'
-        ? await ImagePicker.launchCameraAsync({ quality: 0.9, allowsEditing: false })
-        : await ImagePicker.launchImageLibraryAsync({ quality: 0.9, allowsEditing: false });
-
-    if (pickerResult.canceled || !pickerResult.assets[0]) return;
-
-    setScanning(true);
     try {
-      const prepared = await prepareProofImage(pickerResult.assets[0].uri);
+      const prepared = await prepareProofImage(uri);
       setPreparedImage(prepared);
+      setStep('review');
+      setProcessingCapture(false);
 
-      // Run offline ML Kit OCR only for RECEIPT proofs
-      if (proofType === 'RECEIPT') {
-        const ocr = await extractReceiptTextOnDevice(prepared.uri);
-        if (ocr.eligibleForAi) {
-          try {
-            const parsed = await mobileApi.parseReceiptText(token, ocr.rawText);
-            if (parsed.draft.amount) setAmountText(String(parsed.draft.amount));
-            if (parsed.draft.merchant_or_title) setMerchant(parsed.draft.merchant_or_title);
-            if (parsed.draft.purchase_date) {
-              setPurchaseDate(parsed.draft.purchase_date);
-              setPaymentDate(parsed.draft.purchase_date);
-            }
-            if (parsed.draft.category_id) setCategoryId(parsed.draft.category_id);
-            setOcrStatus(
-              `Receipt parsed on-device (${parsed.quota.used}/${parsed.quota.limit} daily AI scans used). Review fields before saving.`,
-            );
-          } catch (err) {
-            if (err instanceof ApiError && err.status === 429) {
-              setOcrStatus(
-                'Daily AI scan limit reached (40/day). Proof attached; complete fields manually.',
-              );
-            } else {
-              setOcrStatus('Receipt parsing skipped. Complete fields manually with proof attached.');
-            }
-          }
-        } else {
-          setOcrStatus('Receipt text too short for auto-fill. Complete fields manually.');
+      if (proofType !== 'RECEIPT') {
+        setAiDraftMeta({
+          usedAi: false,
+          tone: 'neutral',
+          message: `Attached as ${proofType} proof. Enter expense details below.`,
+        });
+        return;
+      }
+
+      // Non-blocking hybrid pipeline: Offline ML Kit OCR -> Gemini text structurer
+      setScanningStage('Reading receipt text on device (ML Kit)...');
+      const ocr = await extractReceiptTextOnDevice(prepared.uri);
+
+      if (!ocr.eligibleForAi) {
+        setScanningStage(null);
+        setAiDraftMeta({
+          usedAi: false,
+          tone: 'neutral',
+          message:
+            'Receipt text could not be read clearly on device. Proof is attached; fill fields manually.',
+        });
+        return;
+      }
+
+      setScanningStage('Structuring receipt summary with Gemini...');
+      try {
+        const parsed = await mobileApi.parseReceiptText(token, ocr.rawText);
+        if (parsed.draft.amount) {
+          setAmountDigits(sanitizeIdrDigits(String(parsed.draft.amount)));
         }
-      } else {
-        setOcrStatus(`Proof attached (${proofType}). AI scan skipped.`);
+        if (parsed.draft.merchant_or_title) {
+          setMerchant(parsed.draft.merchant_or_title);
+        }
+        if (parsed.draft.purchase_date) {
+          setPurchaseDate(parsed.draft.purchase_date);
+          setPaymentDate(parsed.draft.purchase_date);
+        }
+        if (parsed.draft.category_id) {
+          setCategoryId(parsed.draft.category_id);
+        }
+        setAiDraftMeta({
+          usedAi: true,
+          tone: 'positive',
+          message: `AI Draft (${parsed.quota.used}/${parsed.quota.limit} daily scans used) - Verify fields before saving.`,
+        });
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 429) {
+          setAiDraftMeta({
+            usedAi: false,
+            tone: 'warning',
+            message:
+              'Daily AI scan limit reached (40/day). Proof attached; complete fields manually.',
+          });
+        } else {
+          setAiDraftMeta({
+            usedAi: false,
+            tone: 'neutral',
+            message: 'Gemini parsing unavailable right now. Complete fields manually.',
+          });
+        }
+      } finally {
+        setScanningStage(null);
       }
     } catch (err) {
+      setProcessingCapture(false);
       Alert.alert('Image Error', err instanceof Error ? err.message : 'Failed to process photo.');
-    } finally {
-      setScanning(false);
     }
   }
 
   async function handleSave() {
     if (!token) return;
     if (!preparedImage) {
-      Alert.alert('Proof Required', 'Attach a receipt, item, or context photo first.');
+      Alert.alert('Proof Required', 'Capture or choose a proof photo first.');
+      setStep('capture');
       return;
     }
 
-    const amount = parsePositiveIntegerAmount(amountText);
-    if (!amount) {
+    const amount = Number(amountDigits);
+    if (!Number.isSafeInteger(amount) || amount <= 0) {
       Alert.alert('Invalid Amount', 'Enter a positive whole integer IDR amount.');
       return;
     }
-
     if (!merchant.trim()) {
       Alert.alert('Merchant Required', 'Enter a merchant or expense title.');
       return;
     }
-
     if (!walletId) {
-      Alert.alert('Wallet Required', 'Select a wallet.');
+      Alert.alert('Wallet Required', 'Select a source wallet.');
       return;
     }
-
-    if (!isValidIsoDate(purchaseDate)) {
-      Alert.alert('Invalid Purchase Date', 'Use YYYY-MM-DD format.');
+    if (!isValidIsoDate(purchaseDate.trim())) {
+      Alert.alert('Invalid Purchase Date', 'Use YYYY-MM-DD calendar format.');
       return;
     }
-
-    if (status === 'PAID' && !isValidIsoDate(paymentDate)) {
-      Alert.alert('Invalid Payment Date', 'Use YYYY-MM-DD format.');
+    if (status === 'PAID' && !isValidIsoDate(paymentDate.trim())) {
+      Alert.alert('Invalid Payment Date', 'Use YYYY-MM-DD calendar format.');
       return;
     }
 
@@ -176,8 +200,8 @@ export default function ExpenseEntryScreen() {
         amount,
         merchant_or_title: merchant.trim(),
         notes: notes.trim() || null,
-        purchase_date: purchaseDate,
-        payment_date: status === 'PAID' ? paymentDate : null,
+        purchase_date: purchaseDate.trim(),
+        payment_date: status === 'PAID' ? paymentDate.trim() : null,
         status,
         proof_type: proofType,
         proof_object_key: proofKey,
@@ -190,260 +214,396 @@ export default function ExpenseEntryScreen() {
     }
   }
 
+  if (step === 'capture') {
+    return (
+      <View style={{ flex: 1, paddingTop: insets.top, backgroundColor: palette.surfaceBgSheet }}>
+        <ProofCaptureView
+          proofType={proofType}
+          onChangeProofType={setProofType}
+          onCapturedUri={(uri) => void handleCapturedUri(uri)}
+          onCancel={() => (preparedImage ? setStep('review') : router.back())}
+          busy={processingCapture}
+        />
+      </View>
+    );
+  }
+
   return (
-    <ScrollView
+    <KeyboardAvoidingView
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       style={{ flex: 1, backgroundColor: palette.surfaceBgCanvas }}
-      contentContainerStyle={styles.content}
     >
-      {/* Step 1: Proof Type & Capture */}
+      {/* Review Header */}
       <View
         style={[
-          styles.card,
-          { backgroundColor: palette.surfaceBgSheet, borderColor: palette.surfaceBorderGrid },
+          styles.reviewHeader,
+          {
+            paddingTop: Math.max(12, insets.top + 6),
+            backgroundColor: palette.surfaceBgSheet,
+            borderBottomColor: palette.surfaceBorderGrid,
+          },
         ]}
       >
-        <Text style={[styles.sectionTitle, { color: palette.surfaceTextPrimary }]}>
-          1. Mandatory Visual Proof
+        <Pressable
+          onPress={() => router.back()}
+          accessibilityRole="button"
+          accessibilityLabel="Close expense form"
+          style={styles.headerBtn}
+        >
+          <Ionicons name="close" size={22} color={palette.surfaceTextPrimary} />
+        </Pressable>
+        <Text
+          style={{
+            fontSize: 16,
+            color: palette.surfaceTextPrimary,
+            fontFamily: fonts.sansSemiBold,
+          }}
+        >
+          Review Expense Draft
         </Text>
-        <View style={styles.row}>
-          {PROOF_TYPES.map((type) => (
+        <View style={{ width: 44 }} />
+      </View>
+
+      <ScrollView contentContainerStyle={styles.content}>
+        {/* Attached Proof Strip */}
+        {preparedImage ? (
+          <View
+            style={[
+              styles.proofStrip,
+              {
+                backgroundColor: palette.surfaceBgSheet,
+                borderColor: palette.surfaceBorderGrid,
+              },
+            ]}
+          >
+            <Image source={{ uri: preparedImage.uri }} style={styles.thumb} resizeMode="cover" />
+            <View style={{ flex: 1, gap: 4 }}>
+              <ProofTypeBadge proofType={proofType} />
+              <Text
+                style={{
+                  fontSize: 12,
+                  color: palette.surfaceTextMuted,
+                  fontFamily: fonts.sansRegular,
+                }}
+              >
+                EXIF stripped ({Math.round(preparedImage.fileSize / 1024)} KB)
+              </Text>
+            </View>
             <Pressable
-              key={type}
-              onPress={() => setProofType(type)}
+              onPress={() => setStep('capture')}
               style={[
-                styles.chipBtn,
+                styles.retakeBtn,
                 {
                   borderColor: palette.surfaceBorderControl,
-                  backgroundColor:
-                    proofType === type ? palette.accentPrimaryBg : palette.surfaceBgSubtle,
+                  backgroundColor: palette.surfaceBgSubtle,
                 },
               ]}
             >
               <Text
                 style={{
-                  fontWeight: '600',
                   fontSize: 13,
-                  color: proofType === type ? palette.accentPrimaryText : palette.surfaceTextPrimary,
+                  color: palette.surfaceTextPrimary,
+                  fontFamily: fonts.sansSemiBold,
                 }}
               >
-                {type}
+                Change
               </Text>
             </Pressable>
-          ))}
-        </View>
+          </View>
+        ) : null}
 
-        <View style={styles.row}>
-          <Pressable
-            disabled={scanning}
-            onPress={() => void pickProof('camera')}
-            style={[styles.primaryBtn, { flex: 1, backgroundColor: palette.accentPrimaryBg }]}
-          >
-            <Text style={{ color: palette.accentPrimaryText, fontWeight: '600', fontSize: 15 }}>
-              Camera
-            </Text>
-          </Pressable>
-          <Pressable
-            disabled={scanning}
-            onPress={() => void pickProof('gallery')}
+        {/* Non-blocking ML Kit / Gemini Status or AI Draft Provenance Banner */}
+        {scanningStage ? (
+          <View
             style={[
-              styles.secondaryBtn,
+              styles.statusBanner,
               {
-                flex: 1,
-                borderColor: palette.surfaceBorderControl,
-                backgroundColor: palette.surfaceBgSheet,
+                backgroundColor: palette.surfaceBgSubtle,
+                borderColor: palette.surfaceBorderGrid,
               },
             ]}
           >
-            <Text style={{ color: palette.surfaceTextPrimary, fontWeight: '600', fontSize: 15 }}>
-              Photo Gallery
+            <ActivityIndicator size="small" color={palette.accentPrimaryBg} />
+            <Text
+              style={{
+                flex: 1,
+                fontSize: 13,
+                color: palette.surfaceTextPrimary,
+                fontFamily: fonts.sansMedium,
+              }}
+            >
+              {scanningStage}
             </Text>
-          </Pressable>
-        </View>
-
-        {scanning ? (
-          <View style={styles.statusRow}>
-            <ActivityIndicator color={palette.accentPrimaryBg} />
-            <Text style={{ color: palette.surfaceTextSecondary }}>
-              Compressing proof and scanning receipt...
+          </View>
+        ) : aiDraftMeta ? (
+          <View
+            style={[
+              styles.statusBanner,
+              {
+                backgroundColor:
+                  aiDraftMeta.tone === 'positive'
+                    ? palette.feedbackPositiveBg
+                    : aiDraftMeta.tone === 'warning'
+                      ? palette.feedbackWarningBg
+                      : palette.surfaceBgSubtle,
+                borderColor:
+                  aiDraftMeta.tone === 'positive'
+                    ? palette.feedbackPositiveBorder
+                    : aiDraftMeta.tone === 'warning'
+                      ? palette.feedbackWarningBorder
+                      : palette.surfaceBorderGrid,
+              },
+            ]}
+          >
+            <Ionicons
+              name={
+                aiDraftMeta.usedAi
+                  ? 'checkmark-circle-outline'
+                  : aiDraftMeta.tone === 'warning'
+                    ? 'alert-circle-outline'
+                    : 'information-circle-outline'
+              }
+              size={18}
+              color={
+                aiDraftMeta.tone === 'positive'
+                  ? palette.feedbackPositiveText
+                  : aiDraftMeta.tone === 'warning'
+                    ? palette.feedbackWarningText
+                    : palette.surfaceTextSecondary
+              }
+            />
+            <Text
+              style={{
+                flex: 1,
+                fontSize: 13,
+                color:
+                  aiDraftMeta.tone === 'positive'
+                    ? palette.feedbackPositiveText
+                    : aiDraftMeta.tone === 'warning'
+                      ? palette.feedbackWarningText
+                      : palette.surfaceTextSecondary,
+                fontFamily: fonts.sansMedium,
+              }}
+            >
+              {aiDraftMeta.message}
             </Text>
           </View>
         ) : null}
 
-        {preparedImage ? (
-          <Image source={{ uri: preparedImage.uri }} style={styles.preview} resizeMode="cover" />
-        ) : null}
+        {/* Oversized IDR Amount Input */}
+        <IdrAmountInput digits={amountDigits} onChangeDigits={setAmountDigits} />
 
-        {ocrStatus ? (
-          <Text style={{ fontSize: 13, color: palette.surfaceTextSecondary }}>{ocrStatus}</Text>
-        ) : null}
-      </View>
+        {/* Grouped Metadata Card */}
+        <View
+          style={[
+            styles.card,
+            { backgroundColor: palette.surfaceBgSheet, borderColor: palette.surfaceBorderGrid },
+          ]}
+        >
+          <Text
+            style={[
+              styles.label,
+              { color: palette.surfaceTextSecondary, fontFamily: fonts.sansSemiBold },
+            ]}
+          >
+            Merchant / Title
+          </Text>
+          <TextInput
+            value={merchant}
+            onChangeText={setMerchant}
+            placeholder="Merchant or description"
+            placeholderTextColor={palette.surfaceTextMuted}
+            style={[
+              styles.input,
+              {
+                color: palette.surfaceTextPrimary,
+                borderColor: palette.surfaceBorderControl,
+                fontFamily: fonts.sansRegular,
+              },
+            ]}
+          />
 
-      {/* Step 2: Review & Confirm Draft */}
+          <WalletPickerList
+            label="Wallet (Live Derived Balance)"
+            wallets={wallets}
+            selectedId={walletId}
+            onSelect={setWalletId}
+          />
+
+          <Text
+            style={[
+              styles.label,
+              { color: palette.surfaceTextSecondary, fontFamily: fonts.sansSemiBold },
+            ]}
+          >
+            Category
+          </Text>
+          <View style={styles.wrapRow}>
+            {categories.map((cat) => {
+              const selected = cat.id === categoryId;
+              return (
+                <Pressable
+                  key={cat.id}
+                  onPress={() => setCategoryId(selected ? null : cat.id)}
+                  style={[
+                    styles.selectPill,
+                    {
+                      borderColor: selected
+                        ? palette.accentPrimaryBg
+                        : palette.surfaceBorderControl,
+                      backgroundColor: selected ? palette.accentPrimaryBg : palette.surfaceBgSubtle,
+                    },
+                  ]}
+                >
+                  <Text
+                    style={{
+                      fontSize: 13,
+                      fontFamily: fonts.sansSemiBold,
+                      color: selected ? palette.accentPrimaryText : palette.surfaceTextPrimary,
+                    }}
+                  >
+                    {cat.name}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+
+          <Text
+            style={[
+              styles.label,
+              { color: palette.surfaceTextSecondary, fontFamily: fonts.sansSemiBold },
+            ]}
+          >
+            Purchase Date (YYYY-MM-DD)
+          </Text>
+          <TextInput
+            value={purchaseDate}
+            onChangeText={setPurchaseDate}
+            placeholder="YYYY-MM-DD"
+            placeholderTextColor={palette.surfaceTextMuted}
+            style={[
+              styles.input,
+              {
+                color: palette.surfaceTextPrimary,
+                borderColor: palette.surfaceBorderControl,
+                fontFamily: fonts.monoMedium,
+              },
+            ]}
+          />
+
+          <Text
+            style={[
+              styles.label,
+              { color: palette.surfaceTextSecondary, fontFamily: fonts.sansSemiBold },
+            ]}
+          >
+            Settlement Status
+          </Text>
+          <View style={styles.row}>
+            {(['PAID', 'UNPAID'] as const).map((st) => {
+              const active = status === st;
+              return (
+                <Pressable
+                  key={st}
+                  onPress={() => setStatus(st)}
+                  style={[
+                    styles.segmentBtn,
+                    {
+                      borderColor: active
+                        ? palette.accentPrimaryBg
+                        : palette.surfaceBorderControl,
+                      backgroundColor: active ? palette.accentPrimaryBg : palette.surfaceBgSubtle,
+                    },
+                  ]}
+                >
+                  <Text
+                    style={{
+                      fontFamily: fonts.sansSemiBold,
+                      color: active ? palette.accentPrimaryText : palette.surfaceTextPrimary,
+                    }}
+                  >
+                    {st === 'PAID' ? 'Paid Now' : 'Unpaid (Pay Later)'}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+
+          {status === 'UNPAID' ? (
+            <Text
+              style={{
+                fontSize: 12,
+                color: palette.feedbackWarningText,
+                fontFamily: fonts.sansMedium,
+              }}
+            >
+              Unpaid expenses appear in your liabilities queue and will not deduct wallet balance
+              until marked Paid.
+            </Text>
+          ) : (
+            <>
+              <Text
+                style={[
+                  styles.label,
+                  { color: palette.surfaceTextSecondary, fontFamily: fonts.sansSemiBold },
+                ]}
+              >
+                Payment Date (YYYY-MM-DD)
+              </Text>
+              <TextInput
+                value={paymentDate}
+                onChangeText={setPaymentDate}
+                placeholder="YYYY-MM-DD"
+                placeholderTextColor={palette.surfaceTextMuted}
+                style={[
+                  styles.input,
+                  {
+                    color: palette.surfaceTextPrimary,
+                    borderColor: palette.surfaceBorderControl,
+                    fontFamily: fonts.monoMedium,
+                  },
+                ]}
+              />
+            </>
+          )}
+
+          <Text
+            style={[
+              styles.label,
+              { color: palette.surfaceTextSecondary, fontFamily: fonts.sansSemiBold },
+            ]}
+          >
+            Notes (Optional)
+          </Text>
+          <TextInput
+            value={notes}
+            onChangeText={setNotes}
+            placeholder="Optional notes"
+            placeholderTextColor={palette.surfaceTextMuted}
+            style={[
+              styles.input,
+              {
+                color: palette.surfaceTextPrimary,
+                borderColor: palette.surfaceBorderControl,
+                fontFamily: fonts.sansRegular,
+              },
+            ]}
+          />
+        </View>
+      </ScrollView>
+
+      {/* Safe-Area Sticky Save Bar */}
       <View
         style={[
-          styles.card,
-          { backgroundColor: palette.surfaceBgSheet, borderColor: palette.surfaceBorderGrid },
+          styles.stickyFooter,
+          {
+            backgroundColor: palette.surfaceBgSheet,
+            borderTopColor: palette.surfaceBorderGrid,
+            paddingBottom: Math.max(14, insets.bottom + 8),
+          },
         ]}
       >
-        <Text style={[styles.sectionTitle, { color: palette.surfaceTextPrimary }]}>
-          2. Expense Details
-        </Text>
-
-        <Text style={[styles.label, { color: palette.surfaceTextSecondary }]}>Amount (IDR)</Text>
-        <TextInput
-          value={amountText}
-          onChangeText={setAmountText}
-          keyboardType="number-pad"
-          placeholder="0"
-          placeholderTextColor={palette.surfaceTextMuted}
-          style={[
-            styles.amountInput,
-            { color: palette.surfaceTextPrimary, borderColor: palette.surfaceBorderControl },
-          ]}
-        />
-
-        <Text style={[styles.label, { color: palette.surfaceTextSecondary }]}>
-          Merchant / Title
-        </Text>
-        <TextInput
-          value={merchant}
-          onChangeText={setMerchant}
-          placeholder="Merchant or description"
-          placeholderTextColor={palette.surfaceTextMuted}
-          style={[
-            styles.input,
-            { color: palette.surfaceTextPrimary, borderColor: palette.surfaceBorderControl },
-          ]}
-        />
-
-        <Text style={[styles.label, { color: palette.surfaceTextSecondary }]}>Wallet</Text>
-        <View style={styles.wrapRow}>
-          {wallets.map((w) => (
-            <Pressable
-              key={w.id}
-              onPress={() => setWalletId(w.id)}
-              style={[
-                styles.selectPill,
-                {
-                  borderColor: palette.surfaceBorderControl,
-                  backgroundColor:
-                    walletId === w.id ? palette.accentPrimaryBg : palette.surfaceBgSubtle,
-                },
-              ]}
-            >
-              <Text
-                style={{
-                  fontWeight: '600',
-                  color: walletId === w.id ? palette.accentPrimaryText : palette.surfaceTextPrimary,
-                }}
-              >
-                {w.name}
-              </Text>
-            </Pressable>
-          ))}
-        </View>
-
-        <Text style={[styles.label, { color: palette.surfaceTextSecondary }]}>Category</Text>
-        <View style={styles.wrapRow}>
-          {categories.map((cat) => (
-            <Pressable
-              key={cat.id}
-              onPress={() => setCategoryId(cat.id === categoryId ? null : cat.id)}
-              style={[
-                styles.selectPill,
-                {
-                  borderColor: palette.surfaceBorderControl,
-                  backgroundColor:
-                    categoryId === cat.id ? palette.accentPrimaryBg : palette.surfaceBgSubtle,
-                },
-              ]}
-            >
-              <Text
-                style={{
-                  fontWeight: '600',
-                  color:
-                    categoryId === cat.id ? palette.accentPrimaryText : palette.surfaceTextPrimary,
-                }}
-              >
-                {cat.name}
-              </Text>
-            </Pressable>
-          ))}
-        </View>
-
-        <Text style={[styles.label, { color: palette.surfaceTextSecondary }]}>
-          Purchase Date (YYYY-MM-DD)
-        </Text>
-        <TextInput
-          value={purchaseDate}
-          onChangeText={setPurchaseDate}
-          placeholder="YYYY-MM-DD"
-          placeholderTextColor={palette.surfaceTextMuted}
-          style={[
-            styles.input,
-            { color: palette.surfaceTextPrimary, borderColor: palette.surfaceBorderControl },
-          ]}
-        />
-
-        <Text style={[styles.label, { color: palette.surfaceTextSecondary }]}>Payment Status</Text>
-        <View style={styles.row}>
-          {(['PAID', 'UNPAID'] as const).map((st) => (
-            <Pressable
-              key={st}
-              onPress={() => setStatus(st)}
-              style={[
-                styles.chipBtn,
-                {
-                  borderColor: palette.surfaceBorderControl,
-                  backgroundColor:
-                    status === st ? palette.accentPrimaryBg : palette.surfaceBgSubtle,
-                },
-              ]}
-            >
-              <Text
-                style={{
-                  fontWeight: '600',
-                  color: status === st ? palette.accentPrimaryText : palette.surfaceTextPrimary,
-                }}
-              >
-                {st}
-              </Text>
-            </Pressable>
-          ))}
-        </View>
-
-        {status === 'PAID' ? (
-          <>
-            <Text style={[styles.label, { color: palette.surfaceTextSecondary }]}>
-              Payment Date (YYYY-MM-DD)
-            </Text>
-            <TextInput
-              value={paymentDate}
-              onChangeText={setPaymentDate}
-              placeholder="YYYY-MM-DD"
-              placeholderTextColor={palette.surfaceTextMuted}
-              style={[
-                styles.input,
-                { color: palette.surfaceTextPrimary, borderColor: palette.surfaceBorderControl },
-              ]}
-            />
-          </>
-        ) : null}
-
-        <Text style={[styles.label, { color: palette.surfaceTextSecondary }]}>
-          Notes (Optional)
-        </Text>
-        <TextInput
-          value={notes}
-          onChangeText={setNotes}
-          placeholder="Optional notes"
-          placeholderTextColor={palette.surfaceTextMuted}
-          style={[
-            styles.input,
-            { color: palette.surfaceTextPrimary, borderColor: palette.surfaceBorderControl },
-          ]}
-        />
-
         <Pressable
           disabled={submitting || !preparedImage}
           onPress={() => void handleSave()}
@@ -453,60 +613,103 @@ export default function ExpenseEntryScreen() {
               backgroundColor: preparedImage
                 ? palette.accentPrimaryBg
                 : palette.surfaceBorderControl,
-              marginTop: 8,
             },
           ]}
         >
-          <Text style={{ color: palette.accentPrimaryText, fontWeight: '700', fontSize: 16 }}>
+          <Text
+            style={{
+              color: palette.accentPrimaryText,
+              fontFamily: fonts.sansBold,
+              fontSize: 16,
+            }}
+          >
             {submitting ? 'Uploading Proof & Saving...' : 'Save Expense'}
           </Text>
         </Pressable>
       </View>
-    </ScrollView>
+    </KeyboardAvoidingView>
   );
 }
 
 const styles = StyleSheet.create({
-  content: { padding: 16, gap: 14 },
-  card: { borderWidth: 1, borderRadius: 10, padding: 14, gap: 10 },
-  sectionTitle: { fontSize: 15, fontWeight: '700' },
-  label: { fontSize: 13, fontWeight: '600' },
-  row: { flexDirection: 'row', gap: 8 },
-  wrapRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  chipBtn: {
-    flex: 1,
-    height: 44,
+  reviewHeader: {
+    paddingHorizontal: 12,
+    paddingBottom: 10,
+    borderBottomWidth: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  headerBtn: {
+    minWidth: 44,
+    minHeight: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  content: { padding: 16, gap: 14, paddingBottom: 24 },
+  proofStrip: {
+    borderWidth: 1,
+    borderRadius: 10,
+    padding: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  thumb: { width: 58, height: 58, borderRadius: 8 },
+  retakeBtn: {
+    minHeight: 44,
+    paddingHorizontal: 14,
     borderWidth: 1,
     borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
   },
+  statusBanner: {
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  card: { borderWidth: 1, borderRadius: 10, padding: 14, gap: 12 },
+  label: { fontSize: 13 },
+  row: { flexDirection: 'row', gap: 8 },
+  wrapRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  segmentBtn: {
+    flex: 1,
+    minHeight: 46,
+    borderWidth: 1,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 8,
+  },
   selectPill: {
-    minHeight: 40,
+    minHeight: 44,
     paddingHorizontal: 12,
     borderWidth: 1,
     borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  primaryBtn: { height: 48, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
-  secondaryBtn: {
-    height: 48,
+  input: {
+    minHeight: 48,
     borderWidth: 1,
     borderRadius: 8,
+    paddingHorizontal: 12,
+    fontSize: 16,
+  },
+  stickyFooter: {
+    borderTopWidth: 1,
+    paddingHorizontal: 16,
+    paddingTop: 12,
+  },
+  primaryBtn: {
+    minHeight: 50,
+    borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  amountInput: {
-    height: 62,
-    borderWidth: 1,
-    borderRadius: 8,
-    paddingHorizontal: 14,
-    fontSize: 34,
-    fontWeight: '700',
-    fontVariant: ['tabular-nums'],
-  },
-  input: { height: 48, borderWidth: 1, borderRadius: 8, paddingHorizontal: 12, fontSize: 16 },
-  preview: { width: '100%', height: 180, borderRadius: 8 },
-  statusRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
 });

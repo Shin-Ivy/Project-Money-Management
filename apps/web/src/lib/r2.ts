@@ -33,6 +33,7 @@ function getBucketName(): string {
 function getS3Client(): S3Client {
   if (!s3ClientInstance) {
     const customEndpoint = process.env.R2_ENDPOINT?.trim();
+    const customRegion = process.env.R2_REGION?.trim();
     const accountId = process.env.R2_ACCOUNT_ID;
     const accessKeyId = process.env.R2_ACCESS_KEY_ID;
     const secretAccessKey = process.env.R2_SECRET_ACCESS_KEY;
@@ -40,9 +41,11 @@ function getS3Client(): S3Client {
       throw new Error('R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, and R2_SECRET_ACCESS_KEY are required');
     }
     s3ClientInstance = new S3Client({
-      region: customEndpoint ? 'us-east-1' : 'auto',
+      region: customRegion || (customEndpoint ? 'us-east-1' : 'auto'),
       endpoint: customEndpoint || `https://${accountId}.r2.cloudflarestorage.com`,
       forcePathStyle: Boolean(customEndpoint),
+      requestChecksumCalculation: 'WHEN_REQUIRED',
+      responseChecksumValidation: 'WHEN_REQUIRED',
       credentials: { accessKeyId, secretAccessKey },
     });
   }

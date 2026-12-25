@@ -112,7 +112,7 @@ export function LedgerGrid({
               <h3 className="state-title">Your cash ledger is empty</h3>
               <p className="state-description">
                 Desktop Web is strictly read-only. Log expenses with visual proof from the
-                CashJournal mobile app or your linked Telegram bot, and they will appear here
+                Pundi mobile app or your linked Telegram bot, and they will appear here
                 automatically.
               </p>
             </>

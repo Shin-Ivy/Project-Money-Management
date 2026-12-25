@@ -1,7 +1,7 @@
 import * as SecureStore from 'expo-secure-store';
 
-const TOKEN_KEY = 'cashjournal_auth_token';
-const EMAIL_KEY = 'cashjournal_auth_email';
+const TOKEN_KEY = 'pundi_auth_token';
+const EMAIL_KEY = 'pundi_auth_email';
 
 export interface StoredSession {
   token: string;

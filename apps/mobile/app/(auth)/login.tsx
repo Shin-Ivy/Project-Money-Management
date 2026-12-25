@@ -46,7 +46,7 @@ export default function LoginScreen() {
           },
         ]}
       >
-        <Text style={[styles.title, { color: palette.surfaceTextPrimary }]}>CashJournal</Text>
+        <Text style={[styles.title, { color: palette.surfaceTextPrimary }]}>Pundi</Text>
         <Text style={[styles.subtitle, { color: palette.surfaceTextSecondary }]}>
           Sign in to capture expenses with visual proof.
         </Text>

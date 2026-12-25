@@ -1,6 +1,5 @@
 import {
   formatIdr,
-  parsePositiveIntegerAmount,
   type CategoryItem,
   type CategoryType,
   type WalletWithBalance,
@@ -10,6 +9,7 @@ import { useCallback, useState } from 'react';
 import {
   Alert,
   Pressable,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -18,27 +18,34 @@ import {
 } from 'react-native';
 import { mobileApi } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
+import { formatDigitsAsIdr, sanitizeIdrDigits } from '@/lib/format-input';
 import { useTheme } from '@/lib/theme';
 
 export default function WalletsScreen() {
   const { token } = useAuth();
-  const { palette } = useTheme();
+  const { palette, fonts } = useTheme();
   const [wallets, setWallets] = useState<WalletWithBalance[]>([]);
   const [categories, setCategories] = useState<CategoryItem[]>([]);
   const [walletName, setWalletName] = useState('');
-  const [initialBalanceText, setInitialBalanceText] = useState('0');
+  const [initialDigits, setInitialDigits] = useState('');
   const [categoryName, setCategoryName] = useState('');
   const [categoryType, setCategoryType] = useState<CategoryType>('EXPENSE');
+  const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
 
   const loadAll = useCallback(async () => {
     if (!token) return;
-    const [wRes, cRes] = await Promise.all([
-      mobileApi.getWallets(token, true),
-      mobileApi.getCategories(token),
-    ]);
-    setWallets(wRes.wallets);
-    setCategories(cRes.categories);
+    setLoading(true);
+    try {
+      const [wRes, cRes] = await Promise.all([
+        mobileApi.getWallets(token, true),
+        mobileApi.getCategories(token),
+      ]);
+      setWallets(wRes.wallets);
+      setCategories(cRes.categories);
+    } finally {
+      setLoading(false);
+    }
   }, [token]);
 
   useFocusEffect(
@@ -48,12 +55,12 @@ export default function WalletsScreen() {
   );
 
   async function handleCreateWallet() {
-    if (!token || !walletName.trim()) return;
-    const parsedInitial =
-      initialBalanceText.trim() === '0'
-        ? 0
-        : (parsePositiveIntegerAmount(initialBalanceText) ?? -1);
-    if (parsedInitial < 0) {
+    if (!token || !walletName.trim()) {
+      Alert.alert('Name Required', 'Enter a wallet name.');
+      return;
+    }
+    const parsedInitial = initialDigits ? Number(initialDigits) : 0;
+    if (!Number.isSafeInteger(parsedInitial) || parsedInitial < 0) {
       Alert.alert('Invalid Balance', 'Initial balance must be 0 or a positive integer.');
       return;
     }
@@ -65,7 +72,7 @@ export default function WalletsScreen() {
         initial_balance: parsedInitial,
       });
       setWalletName('');
-      setInitialBalanceText('0');
+      setInitialDigits('');
       await loadAll();
     } catch (err) {
       Alert.alert('Wallet Error', err instanceof Error ? err.message : 'Could not create wallet.');
@@ -85,7 +92,10 @@ export default function WalletsScreen() {
   }
 
   async function handleCreateCategory() {
-    if (!token || !categoryName.trim()) return;
+    if (!token || !categoryName.trim()) {
+      Alert.alert('Name Required', 'Enter a category name.');
+      return;
+    }
     setSaving(true);
     try {
       await mobileApi.createCategory(token, {
@@ -104,12 +114,45 @@ export default function WalletsScreen() {
     }
   }
 
+  const activeTotal = wallets
+    .filter((w) => !w.is_archived)
+    .reduce((acc, w) => acc + w.derived_balance, 0);
+
   return (
     <ScrollView
       style={{ flex: 1, backgroundColor: palette.surfaceBgCanvas }}
       contentContainerStyle={styles.content}
+      refreshControl={<RefreshControl refreshing={loading} onRefresh={() => void loadAll()} />}
     >
-      <Text style={[styles.sectionTitle, { color: palette.surfaceTextPrimary }]}>Wallets</Text>
+      <View
+        style={[
+          styles.summaryBar,
+          { backgroundColor: palette.surfaceBgSheet, borderColor: palette.surfaceBorderGrid },
+        ]}
+      >
+        <Text style={{ fontSize: 13, color: palette.surfaceTextSecondary, fontFamily: fonts.sansMedium }}>
+          Total Active Wallets
+        </Text>
+        <Text
+          style={{
+            fontSize: 18,
+            color: palette.surfaceTextPrimary,
+            fontFamily: fonts.monoSemiBold,
+            fontVariant: ['tabular-nums'],
+          }}
+        >
+          {formatIdr(activeTotal)}
+        </Text>
+      </View>
+
+      <Text
+        style={[
+          styles.sectionTitle,
+          { color: palette.surfaceTextPrimary, fontFamily: fonts.sansBold },
+        ]}
+      >
+        Wallets
+      </Text>
 
       <View
         style={[
@@ -125,19 +168,35 @@ export default function WalletsScreen() {
               idx > 0 && { borderTopWidth: 1, borderTopColor: palette.surfaceBorderGrid },
             ]}
           >
-            <View style={{ flex: 1 }}>
-              <Text style={{ fontSize: 15, fontWeight: '600', color: palette.surfaceTextPrimary }}>
+            <View style={{ flex: 1, gap: 2 }}>
+              <Text
+                style={{
+                  fontSize: 15,
+                  fontFamily: fonts.sansSemiBold,
+                  color: w.is_archived ? palette.surfaceTextMuted : palette.surfaceTextPrimary,
+                }}
+              >
                 {w.name}
                 {w.is_archived ? ' (Archived)' : ''}
               </Text>
               <Text
                 style={{
-                  fontSize: 14,
-                  color: palette.surfaceTextSecondary,
+                  fontSize: 15,
+                  color: palette.surfaceTextPrimary,
+                  fontFamily: fonts.monoSemiBold,
                   fontVariant: ['tabular-nums'],
                 }}
               >
                 {formatIdr(w.derived_balance)}
+              </Text>
+              <Text
+                style={{
+                  fontSize: 11,
+                  color: palette.surfaceTextMuted,
+                  fontFamily: fonts.sansRegular,
+                }}
+              >
+                Initial: {formatIdr(w.initial_balance)}
               </Text>
             </View>
             <Pressable
@@ -150,7 +209,13 @@ export default function WalletsScreen() {
                 },
               ]}
             >
-              <Text style={{ color: palette.surfaceTextPrimary, fontSize: 13, fontWeight: '600' }}>
+              <Text
+                style={{
+                  color: palette.surfaceTextPrimary,
+                  fontSize: 13,
+                  fontFamily: fonts.sansSemiBold,
+                }}
+              >
                 {w.is_archived ? 'Restore' : 'Archive'}
               </Text>
             </Pressable>
@@ -164,7 +229,13 @@ export default function WalletsScreen() {
           { backgroundColor: palette.surfaceBgSheet, borderColor: palette.surfaceBorderGrid },
         ]}
       >
-        <Text style={{ fontSize: 14, fontWeight: '700', color: palette.surfaceTextPrimary }}>
+        <Text
+          style={{
+            fontSize: 14,
+            fontFamily: fonts.sansBold,
+            color: palette.surfaceTextPrimary,
+          }}
+        >
           Add Wallet
         </Text>
         <TextInput
@@ -174,18 +245,26 @@ export default function WalletsScreen() {
           placeholderTextColor={palette.surfaceTextMuted}
           style={[
             styles.input,
-            { color: palette.surfaceTextPrimary, borderColor: palette.surfaceBorderControl },
+            {
+              color: palette.surfaceTextPrimary,
+              borderColor: palette.surfaceBorderControl,
+              fontFamily: fonts.sansRegular,
+            },
           ]}
         />
         <TextInput
-          value={initialBalanceText}
-          onChangeText={setInitialBalanceText}
+          value={formatDigitsAsIdr(initialDigits)}
+          onChangeText={(next) => setInitialDigits(sanitizeIdrDigits(next))}
           keyboardType="number-pad"
-          placeholder="Initial balance in IDR"
+          placeholder="Initial balance in IDR (default 0)"
           placeholderTextColor={palette.surfaceTextMuted}
           style={[
             styles.input,
-            { color: palette.surfaceTextPrimary, borderColor: palette.surfaceBorderControl },
+            {
+              color: palette.surfaceTextPrimary,
+              borderColor: palette.surfaceBorderControl,
+              fontFamily: fonts.monoMedium,
+            },
           ]}
         />
         <Pressable
@@ -193,13 +272,26 @@ export default function WalletsScreen() {
           onPress={() => void handleCreateWallet()}
           style={[styles.primaryBtn, { backgroundColor: palette.accentPrimaryBg }]}
         >
-          <Text style={{ color: palette.accentPrimaryText, fontWeight: '600', fontSize: 15 }}>
+          <Text
+            style={{
+              color: palette.accentPrimaryText,
+              fontFamily: fonts.sansSemiBold,
+              fontSize: 15,
+            }}
+          >
             Add Wallet
           </Text>
         </Pressable>
       </View>
 
-      <Text style={[styles.sectionTitle, { color: palette.surfaceTextPrimary }]}>Categories</Text>
+      <Text
+        style={[
+          styles.sectionTitle,
+          { color: palette.surfaceTextPrimary, fontFamily: fonts.sansBold },
+        ]}
+      >
+        Categories
+      </Text>
 
       <View
         style={[
@@ -219,38 +311,47 @@ export default function WalletsScreen() {
                 },
               ]}
             >
-              <Text style={{ fontSize: 12, color: palette.surfaceTextPrimary }}>
-                {cat.name} ({cat.type === 'INCOME' ? 'In' : 'Out'})
+              <Text
+                style={{
+                  fontSize: 12,
+                  color: palette.surfaceTextPrimary,
+                  fontFamily: fonts.sansMedium,
+                }}
+              >
+                {cat.name} ({cat.type === 'INCOME' ? 'Income' : 'Expense'})
               </Text>
             </View>
           ))}
         </View>
 
         <View style={styles.typeToggleRow}>
-          {(['EXPENSE', 'INCOME'] as const).map((t) => (
-            <Pressable
-              key={t}
-              onPress={() => setCategoryType(t)}
-              style={[
-                styles.typeBtn,
-                {
-                  borderColor: palette.surfaceBorderControl,
-                  backgroundColor:
-                    categoryType === t ? palette.accentPrimaryBg : palette.surfaceBgSubtle,
-                },
-              ]}
-            >
-              <Text
-                style={{
-                  fontWeight: '600',
-                  color:
-                    categoryType === t ? palette.accentPrimaryText : palette.surfaceTextPrimary,
-                }}
+          {(['EXPENSE', 'INCOME'] as const).map((t) => {
+            const active = categoryType === t;
+            return (
+              <Pressable
+                key={t}
+                onPress={() => setCategoryType(t)}
+                style={[
+                  styles.typeBtn,
+                  {
+                    borderColor: active
+                      ? palette.accentPrimaryBg
+                      : palette.surfaceBorderControl,
+                    backgroundColor: active ? palette.accentPrimaryBg : palette.surfaceBgSubtle,
+                  },
+                ]}
               >
-                {t}
-              </Text>
-            </Pressable>
-          ))}
+                <Text
+                  style={{
+                    fontFamily: fonts.sansSemiBold,
+                    color: active ? palette.accentPrimaryText : palette.surfaceTextPrimary,
+                  }}
+                >
+                  {t}
+                </Text>
+              </Pressable>
+            );
+          })}
         </View>
 
         <TextInput
@@ -260,7 +361,11 @@ export default function WalletsScreen() {
           placeholderTextColor={palette.surfaceTextMuted}
           style={[
             styles.input,
-            { color: palette.surfaceTextPrimary, borderColor: palette.surfaceBorderControl },
+            {
+              color: palette.surfaceTextPrimary,
+              borderColor: palette.surfaceBorderControl,
+              fontFamily: fonts.sansRegular,
+            },
           ]}
         />
 
@@ -269,7 +374,13 @@ export default function WalletsScreen() {
           onPress={() => void handleCreateCategory()}
           style={[styles.primaryBtn, { backgroundColor: palette.accentPrimaryBg }]}
         >
-          <Text style={{ color: palette.accentPrimaryText, fontWeight: '600', fontSize: 15 }}>
+          <Text
+            style={{
+              color: palette.accentPrimaryText,
+              fontFamily: fonts.sansSemiBold,
+              fontSize: 15,
+            }}
+          >
             Add Category
           </Text>
         </Pressable>
@@ -280,26 +391,40 @@ export default function WalletsScreen() {
 
 const styles = StyleSheet.create({
   content: { padding: 16, gap: 14 },
-  sectionTitle: { fontSize: 16, fontWeight: '700' },
+  summaryBar: {
+    borderWidth: 1,
+    borderRadius: 10,
+    padding: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  sectionTitle: { fontSize: 16 },
   card: { borderWidth: 1, borderRadius: 10, overflow: 'hidden' },
   row: { padding: 14, flexDirection: 'row', alignItems: 'center', gap: 12 },
   smallBtn: {
-    minHeight: 36,
-    paddingHorizontal: 12,
+    minHeight: 44,
+    paddingHorizontal: 14,
     borderWidth: 1,
-    borderRadius: 6,
+    borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
   },
   formCard: { borderWidth: 1, borderRadius: 10, padding: 14, gap: 10 },
-  input: { height: 48, borderWidth: 1, borderRadius: 8, paddingHorizontal: 12, fontSize: 16 },
-  primaryBtn: { height: 48, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
+  input: {
+    minHeight: 48,
+    borderWidth: 1,
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    fontSize: 16,
+  },
+  primaryBtn: { minHeight: 48, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
   chipWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   chip: { borderWidth: 1, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 5 },
   typeToggleRow: { flexDirection: 'row', gap: 8 },
   typeBtn: {
     flex: 1,
-    height: 44,
+    minHeight: 46,
     borderWidth: 1,
     borderRadius: 8,
     alignItems: 'center',

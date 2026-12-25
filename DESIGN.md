@@ -132,14 +132,23 @@ Tokens are structured into three Figma Variable Collections with explicit scopes
   - Error state: names failure cause with a working `Retry` button.
 
 ### 4.2 Mobile App (React Native / Expo Dev Build)
-- **Navigation (4 Tabs):** `Overview`, `Unpaid`, `Wallets`, `Settings` (Telegram pairing + Theme + Sign out), plus stack routes for `Add Expense`, `Add Income`, and `Transfer`.
-- **Proof-First Expense Flow:** Step 1 picks Camera or Photo Gallery + selects `Proof Type` (`RECEIPT`, `ITEM`, `CONTEXT`). Compresses & strips EXIF immediately, runs offline ML Kit OCR only for `RECEIPT`, and opens the pre-filled or manual draft review form with visible proof preview.
-- **Unpaid Settlement Tab:** Dedicated queue of `UNPAID` expenses with 1-tap `Mark as Paid` (defaults payment date to today in `Asia/Jakarta`) and `Void` confirmation.
-- **Touch & Contrast Guarantees:** Minimum `48px` tap targets on primary actions (`>= 44px` everywhere), minimum `16px` text inside inputs, strict `tabular-nums` (`fontVariant: ['tabular-nums']`) on every wallet balance and transaction amount.
+- **Navigation (4 Tabs + Stack Entry Routes):** `Overview`, `Unpaid` (displays amber numeric badge when `> 0`), `Wallets`, and `Settings`, plus stack routes for `Add Expense` (Proof-First + Scan Gemini), `Add Income`, and `Transfer`.
+- **Overview First-Impression Screen:**
+  - Compact top header with `CashJournal` wordmark and a privacy balance eye toggle (`Rp •••••••`).
+  - Hero Derived Liquidity Card (`40px` `IBM Plex Mono` `tabular-nums`, zero-decimal IDR) paired with 2 compact sub-metrics (`Income (Paid)` emerald and tappable `Unpaid Liabilities` amber).
+  - 3-button thumb-zone Action Strip: primary Deep Pine `Scan / Expense`, secondary `Income`, and secondary `Transfer`.
+  - Horizontal active Wallet cards with live derived balances, followed by a **date-grouped** transaction feed (`Today`, `Yesterday`, calendar date) using neutral ink for ordinary expenses, proof type badges, and tap-to-open **Transaction Detail & Proof Viewer** modal (supports R2 proof inspection and append-only `Void` for both `PAID` and `UNPAID` entries).
+- **Proof-First Expense & Hybrid ML Kit + Gemini Scan Flow:**
+  - **Step 1 (Capture Viewfinder):** Full-bleed live `expo-camera` viewfinder (with automatic `expo-image-picker` fallback), top 3-segment `Proof Type` switcher (`RECEIPT (Scan)` | `ITEM` | `CONTEXT`), upfront policy caption (`Visual proof is required for every expense`), and safe-area-padded 3-control bottom thumb bar (`Gallery | 72px Deep Pine Shutter | Flash`).
+  - **Step 2 (Human-in-the-Loop Draft Review):** Compresses (`<= 1280px`) and strips EXIF immediately; runs offline Google ML Kit OCR only when `RECEIPT`, calling `POST /api/ai/parse-receipt-text` (Gemini 3.1 Flash-Lite) if `>= 15 chars & >= 1 digit`. Displays non-blocking extraction status, an `AI Draft: Verify before saving` provenance pill when auto-filled, and graceful manual fallback on non-receipt, short OCR, or `HTTP 429` (40/day quota).
+  - **Entry Form Ergonomics:** Oversized `40px` live dot-grouped IDR input (`Rp 25.000`), inline Wallet picker showing each wallet's **live derived balance**, binary `Paid Now` vs `Unpaid (Pay Later)` toggle with amber guidance, and safe-area-padded sticky `Save Expense` CTA.
+- **Unpaid Settlement Tab:** Dedicated `UNPAID` queue with tap-to-inspect proof modal and two explicit `>= 48px` buttons: `Mark as Paid` (opens editable WIB `payment_date` confirmation sheet) and `Void`.
+- **Settings Tab:** Live `MM:SS` 5-minute countdown for Telegram 6-digit pairing codes with tap-to-open deep link, plus persisted `System | Light | Dark` theme selector.
+- **Touch, Typography & OS Scale Guarantees:** `IBM Plex Sans` + `IBM Plex Mono` (`tabular-nums`), `minHeight: 48` on primary actions (`>= 44px` on chips/icons) rather than rigid clipping heights so OS Dynamic Type scaling stays legible, minimum `16px` text inside inputs, safe-area insets on sticky bars, and explicit `accessibilityLabel` on icon-only controls.
 
 ---
 
-## 5. Figma Component Sets Mapping
+## 5. Figma Component Sets & Screen Frames Mapping
 
 When syncing this system into Figma via `figma-use` / `figcraft-use`, construct these publishable `COMPONENT_SET`s (attaching usage guidance to `componentSet.description` only):
 - `StatusBadge` (`Status=Paid|Unpaid|Void`, `Theme=Light|Dark`)
@@ -149,3 +158,17 @@ When syncing this system into Figma via `figma-use` / `figcraft-use`, construct 
 - `FilterControl` (`Kind=Select|Date|Search|Toggle`, `Active=True|False`)
 - `LedgerCell` (`Kind=Text|Numeric|Date|Badge|Proof`, `Density=Compact|Normal`)
 - `ProofLightboxModal` (`State=Loading|Loaded|Error`)
+- `AmountInput` (`Kind=Expense|Income|Transfer`, `Theme=Light|Dark`)
+- `WalletBalanceRow` (`Selected=True|False`, `Theme=Light|Dark`)
+- `ProofCaptureViewfinder` (`ProofType=Receipt|Item|Context`, `Mode=Camera|Fallback`)
+- `MobileProofSheet` (`State=Loading|Loaded|Error`, `Status=Paid|Unpaid|Void`)
+
+**Canonical Mobile Figma Frames (`390x844`, `Platform=Mobile-Touch`):**
+1. `Mobile / Auth (Sign In & Register)`
+2. `Mobile / Overview (Hero Liquidity + Quick Actions + Date-Grouped Feed)`
+3. `Mobile / Expense Step 1 (Proof Capture Viewfinder)`
+4. `Mobile / Expense Step 2 (AI Draft Verification & Save)`
+5. `Mobile / Income & Transfer (Inline Live Wallet Balances)`
+6. `Mobile / Unpaid Queue & Settle Date Sheet`
+7. `Mobile / Transaction Detail & Proof Viewer Modal`
+8. `Mobile / Wallets & Settings (Telegram Pairing Countdown)`

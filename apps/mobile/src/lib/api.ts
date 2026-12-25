@@ -177,6 +177,16 @@ export const mobileApi = {
     });
   },
 
+  getProofViewUrl(token: string, proofObjectKey: string) {
+    return apiRequest<{
+      proof_object_key: string;
+      view_url: string;
+      expires_in_seconds: number;
+    }>(`/api/uploads/view?key=${encodeURIComponent(proofObjectKey)}`, {
+      token,
+    });
+  },
+
   parseReceiptText(token: string, raw_text: string) {
     return apiRequest<{ draft: ReceiptDraft; quota: { used: number; limit: number } }>(
       '/api/ai/parse-receipt-text',

@@ -24,7 +24,14 @@ export function getDb(): AppDatabase {
     if (!connectionString) {
       throw new Error('DATABASE_URL environment variable is required');
     }
-    poolInstance = new Pool({ connectionString });
+    const isLocal =
+      connectionString.includes('localhost') || connectionString.includes('127.0.0.1');
+    poolInstance = new Pool({
+      connectionString,
+      max: isLocal ? 10 : 5,
+      idleTimeoutMillis: 20_000,
+      ssl: isLocal ? undefined : { rejectUnauthorized: false },
+    });
     dbInstance = drizzlePg(poolInstance, { schema });
   }
   return dbInstance;

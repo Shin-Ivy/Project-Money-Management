@@ -200,7 +200,7 @@ export function SpreadsheetWorkspace({
     <div className="app-shell">
       <header className="topbar">
         <div className="brand-group">
-          <span className="brand-wordmark">CashJournal</span>
+          <span className="brand-wordmark">Pundi</span>
           <span className="readonly-tag">Read-Only Spreadsheet Companion</span>
         </div>
         <div className="topbar-actions">

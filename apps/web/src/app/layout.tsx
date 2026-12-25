@@ -17,7 +17,7 @@ const ibmPlexMono = IBM_Plex_Mono({
 });
 
 export const metadata: Metadata = {
-  title: 'CashJournal | Read-Only Ledger Companion',
+  title: 'Pundi | Read-Only Ledger Companion',
   description:
     'Proof-based personal cash ledger companion for inspecting transactions, verifying visual proof, and exporting Excel or CSV reports.',
 };

@@ -1,26 +1,50 @@
 import * as Linking from 'expo-linking';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { mobileApi } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
-import { useTheme } from '@/lib/theme';
+import { formatCountdownMmSs } from '@/lib/format-input';
+import { useTheme, type ThemePreference } from '@/lib/theme';
+
+const THEME_OPTIONS: ReadonlyArray<{ value: ThemePreference; label: string }> = [
+  { value: 'system', label: 'System' },
+  { value: 'light', label: 'Light' },
+  { value: 'dark', label: 'Dark' },
+];
 
 export default function SettingsScreen() {
   const { token, email, signOut } = useAuth();
-  const { mode, palette, toggleTheme } = useTheme();
+  const { preference, setPreference, palette, fonts } = useTheme();
   const [pairing, setPairing] = useState<{
     code: string;
-    expires_at: string;
-    deep_link: string;
+    expiresAtMs: number;
+    deepLink: string;
   } | null>(null);
+  const [remainingMs, setRemainingMs] = useState(0);
   const [generating, setGenerating] = useState(false);
+
+  useEffect(() => {
+    if (!pairing) return;
+    const tick = () => {
+      setRemainingMs(Math.max(0, pairing.expiresAtMs - Date.now()));
+    };
+    tick();
+    const interval = setInterval(tick, 1000);
+    return () => clearInterval(interval);
+  }, [pairing]);
 
   async function handleGenerateCode() {
     if (!token) return;
     setGenerating(true);
     try {
       const res = await mobileApi.generateTelegramPairCode(token);
-      setPairing(res);
+      const expiresAtMs = new Date(res.expires_at).getTime();
+      setPairing({
+        code: res.code,
+        expiresAtMs,
+        deepLink: res.deep_link,
+      });
+      setRemainingMs(Math.max(0, expiresAtMs - Date.now()));
     } catch (err) {
       Alert.alert(
         'Telegram Pairing Failed',
@@ -32,9 +56,11 @@ export default function SettingsScreen() {
   }
 
   async function handleOpenTelegram() {
-    if (!pairing) return;
-    await Linking.openURL(pairing.deep_link);
+    if (!pairing || remainingMs <= 0) return;
+    await Linking.openURL(pairing.deepLink);
   }
+
+  const isExpired = Boolean(pairing && remainingMs <= 0);
 
   return (
     <ScrollView
@@ -47,11 +73,24 @@ export default function SettingsScreen() {
           { backgroundColor: palette.surfaceBgSheet, borderColor: palette.surfaceBorderGrid },
         ]}
       >
-        <Text style={[styles.sectionTitle, { color: palette.surfaceTextPrimary }]}>
+        <Text
+          style={[
+            styles.sectionTitle,
+            { color: palette.surfaceTextPrimary, fontFamily: fonts.sansBold },
+          ]}
+        >
           Telegram Bot Linking
         </Text>
-        <Text style={{ fontSize: 13, color: palette.surfaceTextSecondary }}>
-          Generate a 6-digit code valid for 5 minutes, then tap Open Telegram to link your account.
+        <Text
+          style={{
+            fontSize: 13,
+            color: palette.surfaceTextSecondary,
+            fontFamily: fonts.sansRegular,
+            lineHeight: 19,
+          }}
+        >
+          Generate a 6-digit code valid for 5 minutes, then tap Open Telegram Bot to log proof
+          photos directly from chat.
         </Text>
 
         {pairing ? (
@@ -60,21 +99,55 @@ export default function SettingsScreen() {
               styles.codeBox,
               {
                 backgroundColor: palette.surfaceBgSubtle,
-                borderColor: palette.surfaceBorderGrid,
+                borderColor: isExpired
+                  ? palette.feedbackWarningBorder
+                  : palette.surfaceBorderGrid,
               },
             ]}
           >
-            <Text style={[styles.codeText, { color: palette.surfaceTextPrimary }]}>
+            <Text
+              style={[
+                styles.codeText,
+                {
+                  color: isExpired ? palette.surfaceTextMuted : palette.surfaceTextPrimary,
+                  fontFamily: fonts.monoSemiBold,
+                },
+              ]}
+            >
               {pairing.code}
             </Text>
-            <Text style={{ fontSize: 12, color: palette.surfaceTextMuted }}>
-              Expires at {new Date(pairing.expires_at).toLocaleTimeString()}
+            <Text
+              style={{
+                fontSize: 13,
+                color: isExpired ? palette.feedbackWarningText : palette.surfaceTextSecondary,
+                fontFamily: fonts.monoMedium,
+                fontVariant: ['tabular-nums'],
+              }}
+            >
+              {isExpired
+                ? 'Code expired - generate a new code'
+                : `Expires in ${formatCountdownMmSs(remainingMs)}`}
             </Text>
             <Pressable
+              disabled={isExpired}
               onPress={() => void handleOpenTelegram()}
-              style={[styles.primaryBtn, { backgroundColor: palette.accentPrimaryBg, marginTop: 8 }]}
+              style={[
+                styles.primaryBtn,
+                {
+                  backgroundColor: isExpired
+                    ? palette.surfaceBorderControl
+                    : palette.accentPrimaryBg,
+                  marginTop: 8,
+                },
+              ]}
             >
-              <Text style={{ color: palette.accentPrimaryText, fontWeight: '600', fontSize: 15 }}>
+              <Text
+                style={{
+                  color: palette.accentPrimaryText,
+                  fontFamily: fonts.sansSemiBold,
+                  fontSize: 15,
+                }}
+              >
                 Open Telegram Bot
               </Text>
             </Pressable>
@@ -92,7 +165,13 @@ export default function SettingsScreen() {
             },
           ]}
         >
-          <Text style={{ color: palette.surfaceTextPrimary, fontWeight: '600', fontSize: 15 }}>
+          <Text
+            style={{
+              color: palette.surfaceTextPrimary,
+              fontFamily: fonts.sansSemiBold,
+              fontSize: 15,
+            }}
+          >
             {generating ? 'Generating code...' : 'Generate 6-Digit Pairing Code'}
           </Text>
         </Pressable>
@@ -104,21 +183,46 @@ export default function SettingsScreen() {
           { backgroundColor: palette.surfaceBgSheet, borderColor: palette.surfaceBorderGrid },
         ]}
       >
-        <Text style={[styles.sectionTitle, { color: palette.surfaceTextPrimary }]}>Appearance</Text>
-        <Pressable
-          onPress={toggleTheme}
+        <Text
           style={[
-            styles.secondaryBtn,
-            {
-              borderColor: palette.surfaceBorderControl,
-              backgroundColor: palette.surfaceBgSheet,
-            },
+            styles.sectionTitle,
+            { color: palette.surfaceTextPrimary, fontFamily: fonts.sansBold },
           ]}
         >
-          <Text style={{ color: palette.surfaceTextPrimary, fontWeight: '600', fontSize: 15 }}>
-            Current Theme: {mode === 'dark' ? 'Dark' : 'Light'} (Tap to switch)
-          </Text>
-        </Pressable>
+          Appearance
+        </Text>
+        <View style={styles.segmentRow}>
+          {THEME_OPTIONS.map((opt) => {
+            const active = preference === opt.value;
+            return (
+              <Pressable
+                key={opt.value}
+                onPress={() => setPreference(opt.value)}
+                accessibilityRole="radio"
+                accessibilityState={{ selected: active }}
+                style={[
+                  styles.segmentBtn,
+                  {
+                    borderColor: active
+                      ? palette.accentPrimaryBg
+                      : palette.surfaceBorderControl,
+                    backgroundColor: active ? palette.accentPrimaryBg : palette.surfaceBgSubtle,
+                  },
+                ]}
+              >
+                <Text
+                  style={{
+                    fontFamily: fonts.sansSemiBold,
+                    fontSize: 14,
+                    color: active ? palette.accentPrimaryText : palette.surfaceTextPrimary,
+                  }}
+                >
+                  {opt.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
       </View>
 
       <View
@@ -127,8 +231,23 @@ export default function SettingsScreen() {
           { backgroundColor: palette.surfaceBgSheet, borderColor: palette.surfaceBorderGrid },
         ]}
       >
-        <Text style={[styles.sectionTitle, { color: palette.surfaceTextPrimary }]}>Account</Text>
-        <Text style={{ fontSize: 14, color: palette.surfaceTextSecondary }}>{email ?? '-'}</Text>
+        <Text
+          style={[
+            styles.sectionTitle,
+            { color: palette.surfaceTextPrimary, fontFamily: fonts.sansBold },
+          ]}
+        >
+          Account
+        </Text>
+        <Text
+          style={{
+            fontSize: 14,
+            color: palette.surfaceTextSecondary,
+            fontFamily: fonts.sansRegular,
+          }}
+        >
+          {email ?? '-'}
+        </Text>
         <Pressable
           onPress={() => void signOut()}
           style={[
@@ -139,7 +258,13 @@ export default function SettingsScreen() {
             },
           ]}
         >
-          <Text style={{ color: palette.feedbackNegativeText, fontWeight: '600', fontSize: 15 }}>
+          <Text
+            style={{
+              color: palette.feedbackNegativeText,
+              fontFamily: fonts.sansSemiBold,
+              fontSize: 15,
+            }}
+          >
             Sign Out
           </Text>
         </Pressable>
@@ -151,18 +276,27 @@ export default function SettingsScreen() {
 const styles = StyleSheet.create({
   content: { padding: 16, gap: 14 },
   card: { borderWidth: 1, borderRadius: 10, padding: 16, gap: 10 },
-  sectionTitle: { fontSize: 16, fontWeight: '700' },
-  codeBox: { borderWidth: 1, borderRadius: 8, padding: 14, alignItems: 'center', gap: 4 },
-  codeText: { fontSize: 32, fontWeight: '700', letterSpacing: 6, fontVariant: ['tabular-nums'] },
+  sectionTitle: { fontSize: 16 },
+  codeBox: { borderWidth: 1, borderRadius: 8, padding: 14, alignItems: 'center', gap: 6 },
+  codeText: { fontSize: 32, letterSpacing: 6, fontVariant: ['tabular-nums'] },
+  segmentRow: { flexDirection: 'row', gap: 8 },
+  segmentBtn: {
+    flex: 1,
+    minHeight: 46,
+    borderWidth: 1,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   primaryBtn: {
     width: '100%',
-    height: 48,
+    minHeight: 48,
     borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
   },
   secondaryBtn: {
-    height: 48,
+    minHeight: 48,
     borderWidth: 1,
     borderRadius: 8,
     alignItems: 'center',

@@ -43,7 +43,7 @@ export function LoginForm() {
       <div className="auth-card">
         <div className="auth-header">
           <div>
-            <h1 className="auth-title">CashJournal</h1>
+            <h1 className="auth-title">Pundi</h1>
             <p className="auth-subtitle">Sign in to open the read-only desktop spreadsheet.</p>
           </div>
           <ThemeToggle />
@@ -94,7 +94,7 @@ export function LoginForm() {
         </form>
 
         <p className="kpi-sub">
-          Accounts and daily transactions are created in the CashJournal mobile app or linked Telegram bot.
+          Accounts and daily transactions are created in the Pundi mobile app or linked Telegram bot.
         </p>
       </div>
     </main>

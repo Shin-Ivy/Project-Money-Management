@@ -1,33 +1,42 @@
 import type { ExpoConfig } from 'expo/config';
 
 const config: ExpoConfig = {
-  name: 'CashJournal',
-  slug: 'cash-journal',
+  name: 'Pundi',
+  slug: 'pundi',
   version: '1.0.0',
-  scheme: 'cashjournal',
+  scheme: 'pundi',
   orientation: 'portrait',
   userInterfaceStyle: 'automatic',
   ios: {
-    bundleIdentifier: 'com.cashjournal.app',
+    bundleIdentifier: 'com.pundi.app',
     supportsTablet: false,
     infoPlist: {
-      NSCameraUsageDescription: 'CashJournal captures receipt, item, or context photos as expense proof.',
+      NSCameraUsageDescription:
+        'Pundi captures receipt, item, or context photos as visual proof for expenses.',
       NSPhotoLibraryUsageDescription:
-        'CashJournal selects photos from your library as visual proof for expenses.',
+        'Pundi selects photos from your library as visual proof for expenses.',
     },
   },
   android: {
-    package: 'com.cashjournal.app',
+    package: 'com.pundi.app',
     permissions: ['android.permission.CAMERA', 'android.permission.READ_MEDIA_IMAGES'],
   },
   plugins: [
     'expo-router',
     'expo-secure-store',
+    'expo-font',
+    [
+      'expo-camera',
+      {
+        cameraPermission:
+          'Pundi uses the camera to capture mandatory expense proof and scan receipts.',
+      },
+    ],
     [
       'expo-image-picker',
       {
-        cameraPermission: 'CashJournal needs camera access to capture visual expense proof.',
-        photosPermission: 'CashJournal needs photo library access to attach visual expense proof.',
+        cameraPermission: 'Pundi needs camera access to capture visual expense proof.',
+        photosPermission: 'Pundi needs photo library access to attach visual expense proof.',
       },
     ],
   ],
